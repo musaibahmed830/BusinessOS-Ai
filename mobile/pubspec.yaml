@@ -1,0 +1,36 @@
+name: businessos_ai
+description: "BusinessOS AI — Universal AI Business Manager (Android & iOS). Phase 1: mobile shell, identity & tenancy."
+publish_to: "none"
+version: 0.1.0+1
+
+environment:
+  sdk: ">=3.4.0 <4.0.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+
+  # State management (SRS §8.1 — Riverpod; single pattern, no mixing)
+  flutter_riverpod: ^2.6.1
+
+  # Navigation (SRS §8.1 — go_router, guarded routes)
+  go_router: ^14.6.2
+
+  # Networking (SRS §8.1 — Dio + typed client)
+  dio: ^5.7.0
+
+  # Secure token storage (SRS §11 — Android Keystore / iOS Keychain)
+  flutter_secure_storage: ^9.2.2
+
+  # Localisation
+  flutter_localizations:
+    sdk: flutter
+  intl: ^0.19.0
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^5.0.0
+
+flutter:
+  uses-material-design: true

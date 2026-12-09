@@ -1,0 +1,36 @@
+# BusinessOS AI — local development infrastructure (SRS §8.1)
+# PostgreSQL is the production database; SQLite is used for CI/unit tests.
+# Review the Redis licence/version before selecting it for production (§8.1).
+
+services:
+  db:
+    image: postgres:15-alpine
+    environment:
+      POSTGRES_USER: businessos
+      POSTGRES_PASSWORD: businessos
+      POSTGRES_DB: businessos
+    ports:
+      - "5432:5432"
+    volumes:
+      - businessos_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U businessos"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  minio:
+    image: minio/minio:latest
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: businessos
+      MINIO_ROOT_PASSWORD: businessos-minio
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    volumes:
+      - businessos_minio:/data
+
+volumes:
+  businessos_pgdata:
+  businessos_minio:

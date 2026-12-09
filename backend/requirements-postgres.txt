@@ -1,0 +1,7 @@
+# Optional: PostgreSQL driver for production (SRS §8.1).
+# NOT needed for local development — the app runs on SQLite by default.
+#
+# On the newest Python versions this may need to compile from source;
+# use the version compatible with your OS/Python. Install with:
+#   pip install -r requirements-postgres.txt
+psycopg[binary]>=3.2.0
