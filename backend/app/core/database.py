@@ -13,16 +13,27 @@ from app.core.config import get_settings
 
 settings = get_settings()
 
-connect_args = {"check_same_thread": False} if settings.database_url.startswith("sqlite") else {}
+
+def normalize_db_url(url: str) -> str:
+    """Ensure PostgreSQL URLs use psycopg v3 driver even when cloud providers emit postgresql://."""
+    if url.startswith("postgres://"):
+        return "postgresql+psycopg://" + url[len("postgres://") :]
+    if url.startswith("postgresql://"):
+        return "postgresql+psycopg://" + url[len("postgresql://") :]
+    return url
+
+
+_db_url = normalize_db_url(settings.database_url)
+connect_args = {"check_same_thread": False} if _db_url.startswith("sqlite") else {}
 
 engine = create_engine(
-    settings.database_url,
+    _db_url,
     connect_args=connect_args,
     pool_pre_ping=True,
 )
 
 
-if settings.database_url.startswith("sqlite"):
+if _db_url.startswith("sqlite"):
 
     @event.listens_for(engine, "connect")
     def _set_sqlite_pragma(dbapi_connection, connection_record) -> None:  # noqa: ANN001

@@ -11,12 +11,12 @@ from sqlalchemy import engine_from_config, pool
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from app.core.config import get_settings  # noqa: E402
-from app.core.database import Base  # noqa: E402
+from app.core.database import Base, normalize_db_url  # noqa: E402
 import app.models  # noqa: F401,E402  ensure all models are imported for autogenerate
 
 config = context.config
 
-database_url = os.getenv("DATABASE_URL") or get_settings().database_url
+database_url = normalize_db_url(os.getenv("DATABASE_URL") or get_settings().database_url)
 config.set_main_option("sqlalchemy.url", database_url)
 
 if config.config_file_name is not None:

@@ -8,3 +8,6 @@ wheels/
 
 # Virtual environments
 .venv
+.neon
+node_modules/
+.env.local
