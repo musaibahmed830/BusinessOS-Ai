@@ -15,7 +15,8 @@ settings = get_settings()
 
 
 def normalize_db_url(url: str) -> str:
-    """Ensure PostgreSQL URLs use psycopg v3 driver even when cloud providers emit postgresql://."""
+    """Ensure PostgreSQL URLs use psycopg v3 driver and strip accidental quotes."""
+    url = url.strip().strip('"').strip("'").strip()
     if url.startswith("postgres://"):
         return "postgresql+psycopg://" + url[len("postgres://") :]
     if url.startswith("postgresql://"):

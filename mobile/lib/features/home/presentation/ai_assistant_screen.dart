@@ -217,6 +217,11 @@ class _AiAssistantScreenState extends ConsumerState<AiAssistantScreen> {
 
     final isCustomer = draft.actionType == 'create_customer';
     final isProduct = draft.actionType == 'create_product';
+    final isSupplier = draft.actionType == 'create_supplier';
+    final isCategory = draft.actionType == 'create_category';
+    final isEmployee = draft.actionType == 'create_employee';
+    final isProject = draft.actionType == 'create_project';
+    final hasSimpleName = isCustomer || isProduct || isSupplier || isCategory || isProject;
 
     final saved = await showDialog<bool>(
       context: context,
@@ -227,14 +232,26 @@ class _AiAssistantScreenState extends ConsumerState<AiAssistantScreen> {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                if (isCustomer || isProduct) ...[
+                if (hasSimpleName || isEmployee) ...[
                   TextField(
-                    controller: nameCtrl,
-                    decoration: InputDecoration(labelText: isCustomer ? 'Customer Name' : 'Product Name'),
+                    controller: isEmployee ? descCtrl : nameCtrl,
+                    decoration: InputDecoration(
+                      labelText: isCustomer
+                          ? 'Customer Name'
+                          : isProduct
+                              ? 'Product Name'
+                              : isSupplier
+                                  ? 'Supplier Name'
+                                  : isCategory
+                                      ? 'Category Name'
+                                      : isEmployee
+                                          ? 'Employee Full Name'
+                                          : 'Project Name',
+                    ),
                   ),
                   const SizedBox(height: 10),
                 ],
-                if (isCustomer)
+                if (isCustomer || isSupplier)
                   TextField(
                     controller: phoneCtrl,
                     keyboardType: TextInputType.phone,
@@ -252,7 +269,7 @@ class _AiAssistantScreenState extends ConsumerState<AiAssistantScreen> {
                     decoration: const InputDecoration(labelText: 'SKU (optional)'),
                   ),
                 ],
-                if (!isCustomer && !isProduct && draft.actionType != 'create_stock_transfer')
+                if (!hasSimpleName && !isEmployee && draft.actionType != 'create_stock_transfer')
                   TextField(
                     controller: amountCtrl,
                     keyboardType: const TextInputType.numberWithOptions(decimal: true),
@@ -280,7 +297,7 @@ class _AiAssistantScreenState extends ConsumerState<AiAssistantScreen> {
                     },
                   ),
                 ],
-                if (!isCustomer && !isProduct) ...[
+                if (!hasSimpleName && !isEmployee) ...[
                   const SizedBox(height: 10),
                   TextField(
                     controller: descCtrl,
@@ -300,9 +317,17 @@ class _AiAssistantScreenState extends ConsumerState<AiAssistantScreen> {
 
     if (saved != true || !mounted) return;
     final updates = <String, dynamic>{};
-    if (isCustomer) {
+    if (isCustomer || isSupplier) {
       if (nameCtrl.text.trim().isNotEmpty) updates['name'] = nameCtrl.text.trim();
       updates['phone'] = phoneCtrl.text.trim();
+    } else if (isCategory) {
+      if (nameCtrl.text.trim().isNotEmpty) updates['name'] = nameCtrl.text.trim();
+    } else if (isEmployee) {
+      if (descCtrl.text.trim().isNotEmpty) updates['full_name'] = descCtrl.text.trim();
+      if (amountCtrl.text.trim().isNotEmpty) updates['base_salary'] = amountCtrl.text.trim();
+    } else if (isProject) {
+      if (nameCtrl.text.trim().isNotEmpty) updates['name'] = nameCtrl.text.trim();
+      if (amountCtrl.text.trim().isNotEmpty) updates['budget'] = amountCtrl.text.trim();
     } else if (isProduct) {
       if (nameCtrl.text.trim().isNotEmpty) updates['name'] = nameCtrl.text.trim();
       updates['sale_price'] = amountCtrl.text.trim().isEmpty ? '0' : amountCtrl.text.trim();
@@ -837,10 +862,13 @@ class _DraftCard extends StatelessWidget {
       return '/sales/invoices/${draft.resultEntityId}';
     }
     if (draft.resultEntityType == 'expense') return '/finance';
-    if (draft.resultEntityType == 'stock_transfer' || draft.resultEntityType == 'product') return '/inventory';
+    if (draft.resultEntityType == 'stock_transfer' ||
+        draft.resultEntityType == 'product' ||
+        draft.resultEntityType == 'category') return '/inventory';
     if (draft.resultEntityType == 'customer' || draft.resultEntityType == 'lead') return '/customers';
-    if (draft.resultEntityType == 'supplier') return '/purchases';
-    if (draft.resultEntityType == 'task') return '/tasks';
+    if (draft.resultEntityType == 'supplier' || draft.resultEntityType == 'purchase_order') return '/purchases';
+    if (draft.resultEntityType == 'employee') return '/hr';
+    if (draft.resultEntityType == 'task' || draft.resultEntityType == 'project') return '/tasks';
     return null;
   }
 
@@ -941,9 +969,13 @@ class _PayloadSummary extends StatelessWidget {
       if (v != null && v.toString().trim().isNotEmpty) rows.add((label, v.toString()));
     }
 
-    addIf('Name', payload['name']);
+    addIf('Name', payload['name'] ?? payload['full_name'] ?? payload['title']);
+    addIf('Supplier', payload['supplier_name']);
     addIf('Phone', payload['phone']);
     addIf('Sale Price', payload['sale_price']);
+    addIf('Unit Cost', payload['unit_cost']);
+    addIf('Base Salary', payload['base_salary']);
+    addIf('Budget', payload['budget']);
     addIf('SKU', payload['sku']);
     addIf('Customer', payload['customer_name']);
     addIf('Product', payload['product_name']);

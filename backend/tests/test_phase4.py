@@ -236,3 +236,139 @@ def test_ai_chat_customer_product_followup_and_greetings(client):
     assert any(c["name"] == "Ali" for c in customers)
     products = client.get("/v1/catalogue/products", headers=h).json()["data"]
     assert any(p["name"] == "Shampoo" for p in products)
+
+
+def test_ai_all_categories_and_sections(client: TestClient):
+    """AI understands every app category & section in English and Roman Urdu."""
+    h = _auth_headers(client, "+923007778899", "Omni Biz")
+
+    # Seed a product first via AI so price lookup and PO creation have a real item
+    prod_cmd = client.post(
+        "/v1/ai/command",
+        headers=h,
+        json={"text": "add product Shampoo 420", "language": "en"},
+    )
+    prod_draft = prod_cmd.json()["data"]["assistant_message"]["draft"]
+    assert client.post(
+        f"/v1/ai/drafts/{prod_draft['id']}/confirm",
+        headers={**h, "Idempotency-Key": "omni-prod-1"},
+    ).status_code == 200
+
+    # Category draft -> confirm
+    cat_cmd = client.post(
+        "/v1/ai/command",
+        headers=h,
+        json={"text": "add category Hair Care", "language": "en"},
+    )
+    assert cat_cmd.status_code == 200
+    cat_draft = cat_cmd.json()["data"]["assistant_message"]["draft"]
+    assert cat_draft["action_type"] == "create_category"
+    assert cat_draft["payload"]["name"] == "Hair Care"
+    cat_conf = client.post(
+        f"/v1/ai/drafts/{cat_draft['id']}/confirm",
+        headers={**h, "Idempotency-Key": "omni-cat-1"},
+    )
+    assert cat_conf.status_code == 200
+    assert cat_conf.json()["data"]["result_entity_type"] == "category"
+
+    # Noise-word stripped product lookup ("shampoo ki price kya hai")
+    price_q = client.post(
+        "/v1/ai/command",
+        headers=h,
+        json={"text": "shampoo ki price kya hai", "language": "roman_ur"},
+    )
+    assert price_q.status_code == 200
+    assert "Shampoo" in price_q.json()["data"]["assistant_message"]["content"]
+    assert "420" in price_q.json()["data"]["assistant_message"]["content"]
+
+    # Supplier + Purchase Order draft -> confirm
+    sup_cmd = client.post(
+        "/v1/ai/command",
+        headers=h,
+        json={"text": "add supplier Metro Cash", "language": "en"},
+    )
+    sup_draft = sup_cmd.json()["data"]["assistant_message"]["draft"]
+    assert client.post(
+        f"/v1/ai/drafts/{sup_draft['id']}/confirm",
+        headers={**h, "Idempotency-Key": "omni-sup-1"},
+    ).status_code == 200
+
+    po_cmd = client.post(
+        "/v1/ai/command",
+        headers=h,
+        json={"text": "create purchase order 5 qty Shampoo", "language": "en"},
+    )
+    po_draft = po_cmd.json()["data"]["assistant_message"]["draft"]
+    assert po_draft["action_type"] == "create_purchase_order"
+    assert po_draft["status"] == "draft"
+    po_conf = client.post(
+        f"/v1/ai/drafts/{po_draft['id']}/confirm",
+        headers={**h, "Idempotency-Key": "omni-po-1"},
+    )
+    assert po_conf.status_code == 200
+    assert po_conf.json()["data"]["result_entity_type"] == "purchase_order"
+
+    # Employee draft -> confirm
+    emp_cmd = client.post(
+        "/v1/ai/command",
+        headers=h,
+        json={"text": "add employee Bilal 45000", "language": "en"},
+    )
+    emp_draft = emp_cmd.json()["data"]["assistant_message"]["draft"]
+    assert emp_draft["action_type"] == "create_employee"
+    assert emp_draft["payload"]["full_name"] == "Bilal"
+    emp_conf = client.post(
+        f"/v1/ai/drafts/{emp_draft['id']}/confirm",
+        headers={**h, "Idempotency-Key": "omni-emp-1"},
+    )
+    assert emp_conf.status_code == 200
+    assert emp_conf.json()["data"]["result_entity_type"] == "employee"
+
+    # Project draft -> confirm
+    proj_cmd = client.post(
+        "/v1/ai/command",
+        headers=h,
+        json={"text": "create project Mobile Rollout 80000", "language": "en"},
+    )
+    proj_draft = proj_cmd.json()["data"]["assistant_message"]["draft"]
+    assert proj_draft["action_type"] == "create_project"
+    proj_conf = client.post(
+        f"/v1/ai/drafts/{proj_draft['id']}/confirm",
+        headers={**h, "Idempotency-Key": "omni-proj-1"},
+    )
+    assert proj_conf.status_code == 200
+    assert proj_conf.json()["data"]["result_entity_type"] == "project"
+
+    # Query every single app section cleanly
+    section_queries = [
+        ("give me overall business briefing", "Omni Biz"),
+        ("show categories", "Hair Care"),
+        ("list all products", "Shampoo"),
+        ("balance sheet dikhao", "Balance Sheet"),
+        ("profit batao", "P&L"),
+        ("cash balance kitna hai", "Cash & Bank"),
+        ("udhar kitna lena hai", "Receivables"),
+        ("show suppliers", "Metro Cash"),
+        ("show purchase orders", "Purchase Orders"),
+        ("supplier payable kitna hai", "Payables"),
+        ("show crm leads", "Leads"),
+        ("show employees", "Bilal"),
+        ("aaj ki attendance", "Attendance"),
+        ("pending leave requests", "Leaves"),
+        ("payroll status", "Payroll"),
+        ("show tasks and projects", "Mobile Rollout"),
+        ("branches and warehouses", "Branches"),
+        ("enabled features in settings", "Business & Settings"),
+        ("pending approvals", "Pending Approvals"),
+        ("recent audit activity", "Audit Activity"),
+    ]
+    for q, expected_snippet in section_queries:
+        res = client.post(
+            "/v1/ai/command",
+            headers=h,
+            json={"text": q, "language": "en"},
+        )
+        assert res.status_code == 200, f"Query failed: {q}"
+        reply = res.json()["data"]["assistant_message"]["content"]
+        assert expected_snippet.lower() in reply.lower(), f"Expected '{expected_snippet}' in reply for '{q}', got: {reply}"
+

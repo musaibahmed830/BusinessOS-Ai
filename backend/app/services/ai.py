@@ -21,10 +21,12 @@ from sqlalchemy.orm import Session
 
 from app.api.deps import TenantScope
 from app.models.ai import AIActionDraft, Conversation, Message, ToolExecution, Transcript
+from app.models.audit import AuditEvent
 from app.models.catalogue import Customer, Product
 from app.models.finance import Account
-from app.models.tenancy import Branch, Warehouse
+from app.models.tenancy import Branch, BusinessSetting, Warehouse
 from app.schemas.phase2 import (
+    CategoryCreate,
     CustomerCreate,
     InitialPaymentCreate,
     ProductCreate,
@@ -42,14 +44,24 @@ from app.schemas.phase4 import (
     AIMessageRead,
     ClarificationOption,
 )
-from app.schemas.phase5 import LeadCreate, SupplierCreate, TaskCreate
+from app.schemas.phase5 import (
+    EmployeeCreate,
+    LeadCreate,
+    ProjectCreate,
+    PurchaseOrderCreate,
+    PurchaseOrderLineCreate,
+    SupplierCreate,
+    TaskCreate,
+)
 from app.services import catalogue as catalogue_service
 from app.services import crm as crm_service
 from app.services import finance as finance_service
+from app.services import hr as hr_service
 from app.services import inventory as inventory_service
 from app.services import purchases as purchase_service
 from app.services import sales as sales_service
 from app.services import tasks as task_service
+from app.services import tenancy as tenancy_service
 from app.services.ai_providers import ParsedIntent, get_intent_parser
 from app.services.audit import write_audit
 
@@ -266,18 +278,23 @@ def _execute_or_draft(
     if parsed.intent_class == "chat":
         if parsed.action_type == "help":
             reply = (
-                "Assalam-o-Alaikum! I'm your BusinessOS AI assistant. You can ask me in English, Roman Urdu, or اردو:\n"
-                "• Sales & Profit: 'Aaj kitni sale hui?' or 'Profit this month'\n"
-                "• Customers & Products: 'Customer add kro Ali naam ka' or 'Add product Shampoo 350'\n"
-                "• Invoices & Expenses: 'Ali ko 12,000 ki invoice bana do' or 'Kal 3,500 ka petrol expense add karo'\n"
-                "• Stock & Receivables: 'Low stock items' or 'Koi payment overdue hai?'"
+                "Assalam-o-Alaikum! I understand every section of BusinessOS AI in English, Roman Urdu & اردو:\n"
+                "• Overview: 'Aaj ka summary' or 'How is my business?'\n"
+                "• Sales & POS: 'Aaj kitni sale hui?', 'Show invoices', 'Ali ko 12,000 ki invoice bana do'\n"
+                "• Inventory & Categories: 'Categories dikhao', 'Products list', 'Low stock', 'Add category Beverages', 'Add product Shampoo 350'\n"
+                "• Finance: 'Profit this month', 'Balance sheet', 'Cash balance', 'Aaj ke kharche', 'Kal 3,500 ka petrol expense add karo'\n"
+                "• Purchases: 'Suppliers dikhao', 'Payables', 'Open POs', 'Supplier add kro Metro', 'Create PO'\n"
+                "• CRM & Leads: 'Customers dikhao', 'Leads pipeline', 'Customer add kro Ali naam ka', 'Lead add kro Bilal 50000'\n"
+                "• HR & Payroll: 'Employees list', 'Aaj ki attendance', 'Leaves', 'Payroll status', 'Add employee Sara 40000'\n"
+                "• Work & Settings: 'My tasks', 'Projects', 'Pending approvals', 'Branches & warehouses', 'Active features'"
             )
         else:
             reply = (
-                "I didn't quite catch a specific business command. Try:\n"
-                "• 'Customer add kro Ali naam ka'\n"
-                "• 'Add product Shampoo 350'\n"
-                "• 'Aaj kitni sale hui?' or 'Kal 3,500 ka petrol expense add karo'"
+                "I didn't match a specific business action yet. Try asking about any section — for example:\n"
+                "• 'Aaj ka overview dikhao' (Briefing)\n"
+                "• 'Categories dikhao' / 'Products list' / 'Low stock'\n"
+                "• 'Employees list' / 'My tasks' / 'Suppliers dikhao'\n"
+                "• 'Customer add kro Ali naam ka' / 'Add category Cosmetics'"
             )
         return reply, "chat", None, {}
 
@@ -311,8 +328,12 @@ def _execute_or_draft(
             return _build_customer_draft(db, scope=scope, conv=conv, parsed=parsed, input_confidence=input_confidence)
         if parsed.action_type == "create_product":
             return _build_product_draft(db, scope=scope, conv=conv, parsed=parsed, input_confidence=input_confidence)
+        if parsed.action_type == "create_category":
+            return _build_category_draft(db, scope=scope, conv=conv, parsed=parsed, input_confidence=input_confidence)
         if parsed.action_type == "create_supplier":
             return _build_supplier_draft(db, scope=scope, conv=conv, parsed=parsed, input_confidence=input_confidence)
+        if parsed.action_type == "create_employee":
+            return _build_employee_draft(db, scope=scope, conv=conv, parsed=parsed, input_confidence=input_confidence)
         amt = parsed.entities.get("amount")
         target = parsed.entities.get("target_name")
         if "transaction_type" in parsed.ambiguous_fields:
@@ -361,14 +382,22 @@ def _execute_or_draft(
         return question, "clarify", draft, {}
 
     # 4. Draft creation intents
+    if parsed.action_type == "create_category":
+        return _build_category_draft(db, scope=scope, conv=conv, parsed=parsed, input_confidence=input_confidence)
     if parsed.action_type == "create_customer":
         return _build_customer_draft(db, scope=scope, conv=conv, parsed=parsed, input_confidence=input_confidence)
     if parsed.action_type == "create_product":
         return _build_product_draft(db, scope=scope, conv=conv, parsed=parsed, input_confidence=input_confidence)
     if parsed.action_type == "create_supplier":
         return _build_supplier_draft(db, scope=scope, conv=conv, parsed=parsed, input_confidence=input_confidence)
+    if parsed.action_type == "create_purchase_order":
+        return _build_purchase_order_draft(db, scope=scope, conv=conv, parsed=parsed, input_confidence=input_confidence)
     if parsed.action_type == "create_lead":
         return _build_lead_draft(db, scope=scope, conv=conv, parsed=parsed, input_confidence=input_confidence)
+    if parsed.action_type == "create_employee":
+        return _build_employee_draft(db, scope=scope, conv=conv, parsed=parsed, input_confidence=input_confidence)
+    if parsed.action_type == "create_project":
+        return _build_project_draft(db, scope=scope, conv=conv, parsed=parsed, input_confidence=input_confidence)
     if parsed.action_type == "create_task":
         return _build_task_draft(db, scope=scope, conv=conv, parsed=parsed, input_confidence=input_confidence)
     if parsed.action_type == "create_expense":
@@ -507,6 +536,216 @@ def _handle_query(
         lines = [f"• {it.title}: {it.subtitle}" for it in items[:10]]
         return f"{len(items)} pending approval(s):\n" + "\n".join(lines), "query", None, {}
 
+    if parsed.action_type == "business_briefing":
+        summary = sales_service.get_dashboard_summary(db, business_id, date_range=parsed.entities.get("range", "today"))
+        parts = [
+            f"Business Overview ({summary.currency_code}):",
+            f"• Sales (today): Gross {summary.currency_code} {summary.gross_sales:.2f} · Net {summary.currency_code} {summary.net_sales:.2f} ({summary.invoice_count} invoice(s))",
+            f"• Collections: {summary.currency_code} {summary.collections:.2f}",
+        ]
+        if scope.has_permission("finance.view"):
+            end = date.today()
+            pnl = finance_service.get_profit_and_loss(db, business_id, end.replace(day=1), end)
+            ar = finance_service.get_receivables_ageing(db, business_id)
+            parts.append(f"• Profit MTD: {pnl.currency_code} {pnl.net_profit:.2f} · Receivables: {ar.currency_code} {ar.total_receivable:.2f}")
+        if scope.has_permission("purchase.view"):
+            ap = purchase_service.get_payables_summary(db, business_id)
+            parts.append(f"• Supplier payables: {ap.currency_code} {ap.total_payable:.2f}")
+        if scope.has_permission("inventory.view"):
+            parts.append(f"• Low-stock alerts: {summary.low_stock_count} · Active products: {summary.product_count}")
+        approvals = task_service.list_pending_approvals(db, scope)
+        parts.append(f"• Pending approvals: {len(approvals)}")
+        return "\n".join(parts), "query", None, {}
+
+    if parsed.action_type == "list_invoices":
+        if not scope.has_permission("sales.view"):
+            return "Permission denied: requires sales.view.", "blocked", None, {}
+        invs = sales_service.list_invoices(db, business_id)
+        if not invs:
+            return "No sales invoices recorded yet.", "query", None, {"route": "/sales/invoices"}
+        lines = [f"• {i.invoice_number} ({i.status}): {i.total:.2f} (Due: {i.balance_due:.2f})" for i in invs[:10]]
+        return f"{len(invs)} invoice(s) found:\n" + "\n".join(lines), "query", None, {"route": "/sales/invoices"}
+
+    if parsed.action_type == "list_categories":
+        if not (scope.has_permission("inventory.view") or scope.has_permission("sales.view")):
+            return "Permission denied: requires inventory.view.", "blocked", None, {}
+        cats = catalogue_service.list_categories(db, business_id)
+        if not cats:
+            return "No categories created yet. Say 'Add category Beverages' to create one.", "query", None, {"route": "/inventory"}
+        return f"{len(cats)} category/categories:\n" + "\n".join(f"• {c.name}" for c in cats[:20]), "query", None, {"route": "/inventory"}
+
+    if parsed.action_type == "list_products":
+        if not (scope.has_permission("inventory.view") or scope.has_permission("sales.view")):
+            return "Permission denied: requires inventory.view.", "blocked", None, {}
+        prods = catalogue_service.list_products(db, business_id)
+        if not prods:
+            return "No products in catalogue yet. Say 'Add product Shampoo 350' to create one.", "query", None, {"route": "/inventory"}
+        lines = [f"• {p.name}: Sale {p.sale_price:.2f} (Cost {p.cost_price:.2f})" for p in prods[:12]]
+        return f"{len(prods)} product(s):\n" + "\n".join(lines), "query", None, {"route": "/inventory"}
+
+    if parsed.action_type == "stock_overview":
+        if not scope.has_permission("inventory.view"):
+            return "Permission denied: requires inventory.view.", "blocked", None, {}
+        bals = inventory_service.list_stock_balances(db, business_id)
+        if not bals:
+            return "No warehouse stock movements recorded yet.", "query", None, {"route": "/inventory"}
+        lines = [f"• {b.product_name} ({b.warehouse_name}): {b.quantity:.1f}{' [LOW]' if b.is_low_stock else ''}" for b in bals[:12]]
+        return f"Stock across {len(bals)} record(s):\n" + "\n".join(lines), "query", None, {"route": "/inventory"}
+
+    if parsed.action_type == "list_expenses":
+        if not scope.has_permission("finance.view"):
+            return "Permission denied: requires finance.view.", "blocked", None, {}
+        exps = finance_service.list_expenses(db, business_id)
+        if not exps:
+            return "No expenses recorded yet.", "query", None, {"route": "/finance"}
+        total = sum((Decimal(e.amount) for e in exps), Decimal("0"))
+        lines = [f"• {e.expense_date}: {e.description} — {e.currency_code} {e.amount:.2f}" for e in exps[:10]]
+        return f"{len(exps)} expense(s), total {exps[0].currency_code} {total:.2f}:\n" + "\n".join(lines), "query", None, {"route": "/finance"}
+
+    if parsed.action_type == "cash_bank_summary":
+        if not scope.has_permission("finance.view"):
+            return "Permission denied: requires finance.view.", "blocked", None, {}
+        banks = finance_service.list_bank_accounts(db, business_id)
+        end = date.today()
+        cf = finance_service.get_cash_flow(db, business_id, end.replace(day=1), end)
+        lines = [f"• {b.name} ({b.account_kind}): {b.currency_code} {b.balance:.2f}" for b in banks]
+        lines.append(f"• MTD Cash Flow: In {cf.currency_code} {cf.inflows:.2f} / Out {cf.outflows:.2f} (Net {cf.net_cash_flow:.2f})")
+        return "Cash & Bank Summary:\n" + "\n".join(lines), "query", None, {"route": "/finance"}
+
+    if parsed.action_type == "balance_sheet_summary":
+        if not scope.has_permission("finance.view"):
+            return "Permission denied: requires finance.view.", "blocked", None, {}
+        bs = finance_service.get_balance_sheet(db, business_id)
+        text = (
+            f"Balance Sheet ({bs.currency_code}, {'Balanced' if bs.is_balanced else 'Check Ledger'}):\n"
+            f"• Total Assets: {bs.currency_code} {bs.total_assets:.2f}\n"
+            f"• Total Liabilities: {bs.currency_code} {bs.total_liabilities:.2f}\n"
+            f"• Total Equity (incl. net profit): {bs.currency_code} {bs.total_equity:.2f}"
+        )
+        return text, "query", None, {"route": "/finance"}
+
+    if parsed.action_type == "list_suppliers":
+        if not scope.has_permission("purchase.view"):
+            return "Permission denied: requires purchase.view.", "blocked", None, {}
+        sups = purchase_service.list_suppliers(db, business_id)
+        if not sups:
+            return "No suppliers added yet. Say 'Add supplier Metro Traders' to create one.", "query", None, {"route": "/purchases"}
+        lines = [f"• {s.name}{f' ({s.phone})' if s.phone else ''} · Terms {s.payment_terms_days}d" for s in sups[:12]]
+        return f"{len(sups)} supplier(s):\n" + "\n".join(lines), "query", None, {"route": "/purchases"}
+
+    if parsed.action_type == "list_purchase_orders":
+        if not scope.has_permission("purchase.view"):
+            return "Permission denied: requires purchase.view.", "blocked", None, {}
+        pos = purchase_service.list_purchase_orders(db, business_id)
+        if not pos:
+            return "No purchase orders created yet.", "query", None, {"route": "/purchases"}
+        lines = [f"• {p.po_number} ({p.status}): {p.currency_code} {p.total:.2f}" for p in pos[:10]]
+        return f"{len(pos)} purchase order(s):\n" + "\n".join(lines), "query", None, {"route": "/purchases"}
+
+    if parsed.action_type == "list_customers":
+        if not (scope.has_permission("crm.view") or scope.has_permission("sales.view")):
+            return "Permission denied: requires crm.view or sales.view.", "blocked", None, {}
+        custs = catalogue_service.list_customers(db, business_id)
+        if not custs:
+            return "No customers yet. Say 'Customer add kro Ali naam ka' to create one.", "query", None, {"route": "/customers"}
+        lines = [f"• {c.name}{f' ({c.phone})' if c.phone else ''}" for c in custs[:15]]
+        return f"{len(custs)} customer(s):\n" + "\n".join(lines), "query", None, {"route": "/customers"}
+
+    if parsed.action_type == "list_leads":
+        if not scope.has_permission("crm.view"):
+            return "Permission denied: requires crm.view.", "blocked", None, {}
+        leads = crm_service.list_leads(db, business_id)
+        if not leads:
+            return "No CRM leads yet. Say 'Add lead Bilal Mart 50000' to create one.", "query", None, {"route": "/customers"}
+        lines = [f"• {l.title} ({l.contact_name}) · {l.stage} · Est {l.expected_value:.0f}" for l in leads[:10]]
+        return f"{len(leads)} CRM lead(s):\n" + "\n".join(lines), "query", None, {"route": "/customers"}
+
+    if parsed.action_type == "list_employees":
+        if not scope.has_permission("hr.view"):
+            return "Permission denied: requires hr.view.", "blocked", None, {}
+        emps = hr_service.list_employees(db, business_id)
+        if not emps:
+            return "No employees added yet. Say 'Add employee Sara 40000' to create one.", "query", None, {"route": "/hr"}
+        lines = [f"• {e.full_name} ({e.job_role}) · Base {e.base_salary:.0f}" for e in emps[:15]]
+        return f"{len(emps)} employee(s):\n" + "\n".join(lines), "query", None, {"route": "/hr"}
+
+    if parsed.action_type == "attendance_summary":
+        if not scope.has_permission("hr.view"):
+            return "Permission denied: requires hr.view.", "blocked", None, {}
+        recs = hr_service.list_attendance(db, business_id, work_date=date.today())
+        if not recs:
+            return "No attendance marked yet for today.", "query", None, {"route": "/hr"}
+        counts: dict[str, int] = {}
+        for r in recs:
+            counts[r.status] = counts.get(r.status, 0) + 1
+        summary_line = ", ".join(f"{k}: {v}" for k, v in counts.items())
+        return f"Today's attendance ({len(recs)} marked): {summary_line}", "query", None, {"route": "/hr"}
+
+    if parsed.action_type == "leave_summary":
+        if not scope.has_permission("hr.view"):
+            return "Permission denied: requires hr.view.", "blocked", None, {}
+        lrs = hr_service.list_leaves(db, business_id)
+        if not lrs:
+            return "No leave requests found.", "query", None, {"route": "/hr"}
+        lines = [f"• {l.leave_type} ({l.status}): {l.start_date} -> {l.end_date} ({l.days_count}d)" for l in lrs[:10]]
+        return f"{len(lrs)} leave request(s):\n" + "\n".join(lines), "query", None, {"route": "/hr"}
+
+    if parsed.action_type == "payroll_summary":
+        if not scope.has_permission("hr.view"):
+            return "Permission denied: requires hr.view.", "blocked", None, {}
+        runs = hr_service.list_payroll_runs(db, business_id)
+        if not runs:
+            return "No payroll runs prepared yet.", "query", None, {"route": "/hr"}
+        lines = [f"• {r.period_label} ({r.status}): Net {r.currency_code} {r.total_net:.2f}" for r in runs[:8]]
+        return f"{len(runs)} payroll run(s):\n" + "\n".join(lines), "query", None, {"route": "/hr"}
+
+    if parsed.action_type == "list_tasks":
+        ts = task_service.list_tasks(db, business_id)
+        if not ts:
+            return "No tasks yet. Say 'Add task Check generator' to create one.", "query", None, {"route": "/tasks"}
+        lines = [f"• [{t.status}] {t.title} ({t.priority})" for t in ts[:12]]
+        return f"{len(ts)} task(s):\n" + "\n".join(lines), "query", None, {"route": "/tasks"}
+
+    if parsed.action_type == "list_projects":
+        ps = task_service.list_projects(db, business_id)
+        if not ps:
+            return "No projects yet. Say 'Add project Office Setup 100000' to create one.", "query", None, {"route": "/tasks"}
+        lines = [f"• {p.name} ({p.status}) · Budget {p.budget:.0f}" for p in ps[:10]]
+        return f"{len(ps)} project(s):\n" + "\n".join(lines), "query", None, {"route": "/tasks"}
+
+    if parsed.action_type == "list_branches_warehouses":
+        brs = list(db.scalars(select(Branch).where(Branch.business_id == business_id)).all())
+        whs = list(db.scalars(select(Warehouse).where(Warehouse.business_id == business_id)).all())
+        lines = [f"• Branches ({len(brs)}): " + (", ".join(b.name for b in brs) or "None")]
+        lines.append(f"• Warehouses ({len(whs)}): " + (", ".join(w.name for w in whs) or "None"))
+        return "\n".join(lines), "query", None, {}
+
+    if parsed.action_type == "settings_overview":
+        rows = db.scalars(select(BusinessSetting).where(BusinessSetting.business_id == business_id)).all()
+        smap = {r.setting_key: r.setting_value for r in rows}
+        features = [
+            ("Sales & POS", smap.get("feature_sales", "true")),
+            ("Inventory", smap.get("feature_inventory", "true")),
+            ("CRM & Leads", smap.get("feature_crm", "true")),
+            ("Finance", smap.get("feature_finance", "true")),
+            ("Purchases", smap.get("feature_purchases", "true")),
+            ("HR & Payroll", smap.get("feature_hr", "true")),
+            ("Tasks & Projects", smap.get("feature_tasks", "true")),
+            ("AI Assistant", smap.get("feature_ai_assistant", "true")),
+        ]
+        lines = [f"• {name}: {'ON' if str(v).lower() == 'true' else 'OFF'}" for name, v in features]
+        return "Module Feature Controls (change in Profile & Settings):\n" + "\n".join(lines), "query", None, {}
+
+    if parsed.action_type == "audit_summary":
+        if not scope.has_permission("audit.view"):
+            return "Permission denied: requires audit.view.", "blocked", None, {}
+        evts = list(
+            db.scalars(select(AuditEvent).where(AuditEvent.business_id == business_id).order_by(AuditEvent.created_at.desc()).limit(10)).all()
+        )
+        if not evts:
+            return "No audit events recorded yet.", "query", None, {}
+        return "Recent activity:\n" + "\n".join(f"• {e.action} ({e.entity_type or ''})" for e in evts), "query", None, {}
+
     if parsed.action_type == "low_stock":
         if not scope.has_permission("inventory.view"):
             _log_tool(
@@ -538,17 +777,37 @@ def _handle_query(
         )
         return text, "query", None, {"route": "/inventory"}
 
-    # Natural-language search across permitted products/customers
+    # Natural-language search across ALL permitted sections (products, categories, customers, suppliers, leads, employees, tasks)
     q = parsed.entities.get("query", "")
+    ql = q.lower()
     parts: list[str] = []
     if scope.has_permission("inventory.view") or scope.has_permission("sales.view"):
         prods = catalogue_service.list_products(db, business_id, query=q)
         if prods:
             parts.append("Products: " + ", ".join(f"{p.name} ({p.sale_price:.2f})" for p in prods[:5]))
+        cats = [c for c in catalogue_service.list_categories(db, business_id) if ql in c.name.lower()]
+        if cats:
+            parts.append("Categories: " + ", ".join(c.name for c in cats[:5]))
     if scope.has_permission("crm.view") or scope.has_permission("sales.view"):
         custs = catalogue_service.list_customers(db, business_id, query=q)
         if custs:
             parts.append("Customers: " + ", ".join(c.name for c in custs[:5]))
+    if scope.has_permission("crm.view"):
+        leads = [l for l in crm_service.list_leads(db, business_id) if ql in l.title.lower() or ql in l.contact_name.lower()]
+        if leads:
+            parts.append("Leads: " + ", ".join(f"{l.title} ({l.stage})" for l in leads[:5]))
+    if scope.has_permission("purchase.view"):
+        sups = purchase_service.list_suppliers(db, business_id, query=q)
+        if sups:
+            parts.append("Suppliers: " + ", ".join(s.name for s in sups[:5]))
+    if scope.has_permission("hr.view"):
+        emps = [e for e in hr_service.list_employees(db, business_id) if ql in e.full_name.lower()]
+        if emps:
+            parts.append("Employees: " + ", ".join(f"{e.full_name} ({e.job_role})" for e in emps[:5]))
+    matched_tasks = [t for t in task_service.list_tasks(db, business_id) if ql in t.title.lower()]
+    if matched_tasks:
+        parts.append("Tasks: " + ", ".join(f"{t.title} [{t.status}]" for t in matched_tasks[:5]))
+
     _log_tool(
         db,
         business_id=business_id,
@@ -559,7 +818,11 @@ def _handle_query(
         validation_result="ok",
         outcome="success",
     )
-    return ("\n".join(parts) if parts else f"No matching records found for '{q}'."), "query", None, {}
+    return (
+        "\n".join(parts)
+        if parts
+        else f"No matching records found for '{q}'. Try asking for 'Products list', 'Categories', 'Sales today', or say 'help'."
+    ), "query", None, {}
 
 
 def _build_expense_draft(
@@ -660,15 +923,16 @@ def _build_sale_draft(
         matched_customers = catalogue_service.list_customers(db, business_id, query=hint)
 
     prods = catalogue_service.list_products(db, business_id)
-    default_prod = prods[0] if prods else None
-    amt = parsed.entities.get("amount")
+    desc_low = (parsed.entities.get("description") or "").lower()
+    matched_prod = next((p for p in prods if p.name.lower() in desc_low), prods[0] if prods else None)
+    amt = parsed.entities.get("amount") or (str(matched_prod.sale_price) if matched_prod and matched_prod.sale_price > 0 else None)
     qty = parsed.entities.get("quantity") or "1"
 
     payload: dict[str, Any] = {
         "customer_id": matched_customers[0].id if len(matched_customers) == 1 else None,
         "customer_name": matched_customers[0].name if len(matched_customers) == 1 else (hint or "Walk-in"),
-        "product_id": default_prod.id if default_prod else None,
-        "product_name": default_prod.name if default_prod else None,
+        "product_id": matched_prod.id if matched_prod else None,
+        "product_name": matched_prod.name if matched_prod else None,
         "quantity": qty,
         "unit_price": amt,
         "payment_method": "cash",
@@ -1023,6 +1287,180 @@ def _build_task_draft(
     return f"Prepared task draft:\n{summary}", "draft", draft, {}
 
 
+def _build_category_draft(
+    db: Session,
+    *,
+    scope: TenantScope,
+    conv: Conversation,
+    parsed: ParsedIntent,
+    input_confidence: Decimal,
+) -> tuple[str, str, AIActionDraft | None, dict[str, Any]]:
+    business_id = scope.business_id
+    assert business_id is not None
+    if not scope.has_permission("inventory.create"):
+        return "Permission denied: requires inventory.create to create categories.", "blocked", None, {}
+    name = (parsed.entities.get("name") or "").strip() or None
+    payload = {"name": name or ""}
+    needs_name = name is None
+    summary = f"Category draft: {name}" if name else "What should the category name be?"
+    draft = AIActionDraft(
+        business_id=business_id,
+        conversation_id=conv.id,
+        user_id=scope.user.id,
+        intent_class="clarify" if needs_name else "draft",
+        action_type="create_category",
+        status="needs_clarification" if needs_name else "draft",
+        payload_json=json.dumps(payload),
+        summary_text=summary,
+        clarification_question=summary if needs_name else None,
+        clarification_options_json="[]",
+        confidence=min(parsed.confidence, input_confidence),
+    )
+    db.add(draft)
+    db.flush()
+    if needs_name:
+        return summary, "clarify", draft, {}
+    return f"Prepared category draft. Review and confirm below:\n{summary}", "draft", draft, {}
+
+
+def _build_purchase_order_draft(
+    db: Session,
+    *,
+    scope: TenantScope,
+    conv: Conversation,
+    parsed: ParsedIntent,
+    input_confidence: Decimal,
+) -> tuple[str, str, AIActionDraft | None, dict[str, Any]]:
+    business_id = scope.business_id
+    assert business_id is not None
+    if not scope.has_permission("purchase.create"):
+        return "Permission denied: requires purchase.create to create purchase orders.", "blocked", None, {}
+
+    suppliers = purchase_service.list_suppliers(db, business_id)
+    prods = catalogue_service.list_products(db, business_id)
+    hint = str(parsed.entities.get("supplier_hint") or parsed.entities.get("raw_text") or "").lower()
+    matched_supplier = next((s for s in suppliers if s.name.lower() in hint), suppliers[0] if suppliers else None)
+    matched_prod = next((p for p in prods if p.name.lower() in hint), prods[0] if prods else None)
+
+    qty = str(parsed.entities.get("quantity") or "1")
+    unit_cost = str(parsed.entities.get("unit_cost") or (matched_prod.cost_price if matched_prod else "0"))
+    payload = {
+        "supplier_id": matched_supplier.id if matched_supplier else None,
+        "supplier_name": matched_supplier.name if matched_supplier else "",
+        "product_id": matched_prod.id if matched_prod else None,
+        "product_name": matched_prod.name if matched_prod else "",
+        "quantity": qty,
+        "unit_cost": unit_cost,
+        "raw_text": parsed.entities.get("raw_text"),
+    }
+    missing = not (matched_supplier and matched_prod)
+    summary = (
+        f"Purchase Order draft: {matched_supplier.name if matched_supplier else '?'} — "
+        f"{qty} × {matched_prod.name if matched_prod else '?'} @ {unit_cost}"
+    )
+    clarify_msg = (
+        "Add at least one supplier and product first (or tap Edit to select supplier/product)."
+        if missing
+        else None
+    )
+    draft = AIActionDraft(
+        business_id=business_id,
+        conversation_id=conv.id,
+        user_id=scope.user.id,
+        intent_class="clarify" if missing else "draft",
+        action_type="create_purchase_order",
+        status="needs_clarification" if missing else "draft",
+        payload_json=json.dumps(payload),
+        summary_text=summary,
+        clarification_question=clarify_msg,
+        clarification_options_json="[]",
+        confidence=min(parsed.confidence, input_confidence),
+    )
+    db.add(draft)
+    db.flush()
+    if missing:
+        return f"{summary}\n{clarify_msg}", "clarify", draft, {}
+    return f"Prepared purchase order draft. Review and confirm below:\n{summary}", "draft", draft, {}
+
+
+def _build_employee_draft(
+    db: Session,
+    *,
+    scope: TenantScope,
+    conv: Conversation,
+    parsed: ParsedIntent,
+    input_confidence: Decimal,
+) -> tuple[str, str, AIActionDraft | None, dict[str, Any]]:
+    business_id = scope.business_id
+    assert business_id is not None
+    if not scope.has_permission("hr.create"):
+        return "Permission denied: requires hr.create to add employees.", "blocked", None, {}
+    full_name = (parsed.entities.get("full_name") or "").strip() or None
+    job_role = str(parsed.entities.get("job_role") or "Staff")
+    base_salary = str(parsed.entities.get("base_salary") or "0")
+    payload = {
+        "full_name": full_name or "",
+        "job_role": job_role,
+        "base_salary": base_salary,
+    }
+    needs_name = full_name is None
+    summary = (
+        f"Employee draft: {full_name} ({job_role}, salary {base_salary})"
+        if full_name
+        else "What is the employee's full name?"
+    )
+    draft = AIActionDraft(
+        business_id=business_id,
+        conversation_id=conv.id,
+        user_id=scope.user.id,
+        intent_class="clarify" if needs_name else "draft",
+        action_type="create_employee",
+        status="needs_clarification" if needs_name else "draft",
+        payload_json=json.dumps(payload),
+        summary_text=summary,
+        clarification_question=summary if needs_name else None,
+        clarification_options_json="[]",
+        confidence=min(parsed.confidence, input_confidence),
+    )
+    db.add(draft)
+    db.flush()
+    if needs_name:
+        return summary, "clarify", draft, {}
+    return f"Prepared employee draft. Review and confirm below:\n{summary}", "draft", draft, {}
+
+
+def _build_project_draft(
+    db: Session,
+    *,
+    scope: TenantScope,
+    conv: Conversation,
+    parsed: ParsedIntent,
+    input_confidence: Decimal,
+) -> tuple[str, str, AIActionDraft | None, dict[str, Any]]:
+    business_id = scope.business_id
+    assert business_id is not None
+    payload = {
+        "name": (parsed.entities.get("name") or "New Project").strip(),
+        "budget": str(parsed.entities.get("budget") or "0"),
+    }
+    summary = f"Project draft: {payload['name']} (Budget: {payload['budget']})"
+    draft = AIActionDraft(
+        business_id=business_id,
+        conversation_id=conv.id,
+        user_id=scope.user.id,
+        intent_class="draft",
+        action_type="create_project",
+        status="draft",
+        payload_json=json.dumps(payload),
+        summary_text=summary,
+        clarification_options_json="[]",
+        confidence=min(parsed.confidence, input_confidence),
+    )
+    db.add(draft)
+    db.flush()
+    return f"Prepared project draft. Review and confirm below:\n{summary}", "draft", draft, {}
+
+
 def _try_resolve_pending_clarification(
     db: Session,
     *,
@@ -1052,7 +1490,7 @@ def _try_resolve_pending_clarification(
 
     data = json.loads(pending.payload_json or "{}")
     words = raw_text.strip().split()
-    if pending.action_type in {"create_customer", "create_product", "create_supplier"} and not data.get("name") and 1 <= len(words) <= 5:
+    if pending.action_type in {"create_customer", "create_product", "create_supplier", "create_category"} and not data.get("name") and 1 <= len(words) <= 5:
         clean_name = raw_text.strip().title()
         data["name"] = clean_name
         pending.payload_json = json.dumps(data, default=str)
@@ -1063,8 +1501,20 @@ def _try_resolve_pending_clarification(
             pending.summary_text = f"Customer draft: {clean_name}"
         elif pending.action_type == "create_supplier":
             pending.summary_text = f"Supplier draft: {clean_name}"
+        elif pending.action_type == "create_category":
+            pending.summary_text = f"Category draft: {clean_name}"
         else:
             pending.summary_text = f"Product draft: {clean_name} (Sale price: {data.get('sale_price', '0')})"
+        db.flush()
+        return f"Got it — updated draft. Review and confirm below:\n{pending.summary_text}", "draft", pending, {}
+    if pending.action_type == "create_employee" and not data.get("full_name") and 1 <= len(words) <= 5:
+        clean_name = raw_text.strip().title()
+        data["full_name"] = clean_name
+        pending.payload_json = json.dumps(data, default=str)
+        pending.status = "draft"
+        pending.intent_class = "draft"
+        pending.clarification_question = None
+        pending.summary_text = f"Employee draft: {clean_name} ({data.get('job_role', 'Staff')}, salary {data.get('base_salary', '0')})"
         db.flush()
         return f"Got it — updated draft. Review and confirm below:\n{pending.summary_text}", "draft", pending, {}
 
@@ -1136,6 +1586,36 @@ def update_draft(
             draft.intent_class = "draft"
             draft.clarification_question = None
             draft.summary_text = f"Product draft: {pname} (Sale price: {sprice})"
+    elif draft.action_type == "create_category":
+        cname = str(data.get("name") or "").strip()
+        if cname:
+            draft.status = "draft"
+            draft.intent_class = "draft"
+            draft.clarification_question = None
+            draft.summary_text = f"Category draft: {cname}"
+    elif draft.action_type == "create_employee":
+        ename = str(data.get("full_name") or "").strip()
+        if ename:
+            draft.status = "draft"
+            draft.intent_class = "draft"
+            draft.clarification_question = None
+            draft.summary_text = f"Employee draft: {ename} ({data.get('job_role') or 'Staff'}, salary {data.get('base_salary') or '0'})"
+    elif draft.action_type == "create_project":
+        pname = str(data.get("name") or "").strip()
+        if pname:
+            draft.status = "draft"
+            draft.intent_class = "draft"
+            draft.clarification_question = None
+            draft.summary_text = f"Project draft: {pname} (Budget: {data.get('budget') or '0'})"
+    elif draft.action_type == "create_purchase_order":
+        if data.get("supplier_id") and data.get("product_id"):
+            draft.status = "draft"
+            draft.intent_class = "draft"
+            draft.clarification_question = None
+        draft.summary_text = (
+            f"Purchase Order draft: {data.get('supplier_name') or data.get('supplier_id') or '?'} — "
+            f"{data.get('quantity') or '1'} × {data.get('product_name') or data.get('product_id') or '?'}"
+        )
     elif draft.action_type == "create_expense":
         if draft.status == "needs_clarification":
             draft.status = "draft"
@@ -1224,6 +1704,71 @@ def confirm_draft(db: Session, scope: TenantScope, draft_id: str) -> AIActionDra
         )
         draft.result_entity_type = "task"
         draft.result_entity_id = t.id
+
+    elif draft.action_type == "create_category":
+        scope.require_permission("inventory.create")
+        name = str(data.get("name") or "").strip()
+        if not name:
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, "Category name is required")
+        cat = catalogue_service.create_category(db, business_id, CategoryCreate(name=name))
+        draft.result_entity_type = "category"
+        draft.result_entity_id = cat.id
+
+    elif draft.action_type == "create_purchase_order":
+        scope.require_permission("purchase.create")
+        supplier_id = data.get("supplier_id")
+        product_id = data.get("product_id")
+        if not (supplier_id and product_id):
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, "Supplier and product are required for a Purchase Order")
+        po = purchase_service.create_purchase_order(
+            db,
+            business_id,
+            scope.user.id,
+            PurchaseOrderCreate(
+                supplier_id=str(supplier_id),
+                notes=str(data.get("raw_text") or "Created via AI assistant"),
+                lines=[
+                    PurchaseOrderLineCreate(
+                        product_id=str(product_id),
+                        quantity_ordered=Decimal(str(data.get("quantity") or "1")),
+                        unit_cost=Decimal(str(data.get("unit_cost") or "0")),
+                    )
+                ],
+            ),
+        )
+        draft.result_entity_type = "purchase_order"
+        draft.result_entity_id = po.id
+
+    elif draft.action_type == "create_employee":
+        scope.require_permission("hr.create")
+        full_name = str(data.get("full_name") or "").strip()
+        if not full_name:
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, "Employee full name is required")
+        emp = hr_service.create_employee(
+            db,
+            business_id,
+            scope.user.id,
+            EmployeeCreate(
+                full_name=full_name,
+                job_role=str(data.get("job_role") or "Staff"),
+                base_salary=Decimal(str(data.get("base_salary") or "0")),
+            ),
+        )
+        draft.result_entity_type = "employee"
+        draft.result_entity_id = emp.id
+
+    elif draft.action_type == "create_project":
+        proj = task_service.create_project(
+            db,
+            business_id,
+            scope.user.id,
+            ProjectCreate(
+                name=str(data.get("name") or "New Project"),
+                budget=Decimal(str(data.get("budget") or "0")),
+            ),
+        )
+        draft.result_entity_type = "project"
+        draft.result_entity_id = proj.id
 
     elif draft.action_type == "create_customer":
         if not (scope.has_permission("crm.create") or scope.has_permission("sales.create")):
